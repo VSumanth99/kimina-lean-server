@@ -49,6 +49,7 @@ def create_app(settings: Settings) -> FastAPI:
             max_repl_mem=settings.max_repl_mem,
             header_timeout=settings.header_timeout,
             init_repls=settings.init_repls,
+            max_ast_jobs=settings.max_ast_jobs,
         )
         app.state.manager = manager
         await app.state.manager.initialize_repls()

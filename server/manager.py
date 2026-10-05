@@ -237,20 +237,20 @@ class Manager:
             return None
 
         try:
-            await repl.start()
-        except Exception as e:
-            logger.exception("Failed to start REPL: %s", e)
-            raise ReplError("Failed to start REPL") from e
-
-        if not is_blank(repl.header):
-            # Importing a large header such as Mathlib can be much slower with a
-            # cold filesystem cache than executing the snippet itself. Give
-            # headers a server-controlled startup allowance while preserving a
-            # larger caller-supplied timeout (used by initialize_repls).
-            return await self._prep_header(
-                repl, snippet_id, max(timeout, self.header_timeout), debug
-            )
-        return repl.header_cmd_response
+            try:
+                await repl.start()
+            except Exception as error:
+                raise ReplError("Failed to start REPL") from error
+            if not is_blank(repl.header):
+                # Headers have a separate startup allowance from proof execution.
+                return await self._prep_header(
+                    repl, snippet_id, max(timeout, self.header_timeout), debug
+                )
+            return repl.header_cmd_response
+        except BaseException:
+            # Stop failed or cancelled startups before propagating the error.
+            await close_verbose(repl)
+            raise
 
     async def _prep_header(
         self, repl: Repl, snippet_id: str, timeout: float, debug: bool

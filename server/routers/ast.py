@@ -65,6 +65,7 @@ async def run_ast_one(module: str, one: bool, timeout: float) -> AstModuleResult
             cwd=str(cwd),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
         try:
             _stdout_bytes, stderr_bytes = await asyncio.wait_for(
@@ -78,6 +79,9 @@ async def run_ast_one(module: str, one: bool, timeout: float) -> AstModuleResult
                 error=f"timed out after {timeout}s",
                 time=round(time.perf_counter() - t0, 6),
             )
+        except asyncio.CancelledError:
+            await kill_process_safely(proc, use_process_group=True, logger_instance=logger)
+            raise
         if proc.returncode != 0:
             err = stderr_bytes.decode()
             logger.error("[AST] Export failed for module {}: {}", module, err)
@@ -253,6 +257,10 @@ async def ast_from_code(
                         )
                     ]
                 )
+
+            except asyncio.CancelledError:
+                await kill_process_safely(proc, use_process_group=True, logger_instance=logger)
+                raise
 
             if proc.returncode != 0:
                 err = stderr_bytes.decode()

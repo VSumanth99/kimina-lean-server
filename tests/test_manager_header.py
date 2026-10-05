@@ -2,10 +2,12 @@
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from kimina_client import ReplResponse
 
+from server.errors import ReplError
 from server.manager import Manager
 from server.repl import Repl
 
@@ -84,3 +86,51 @@ async def test_prep_does_not_serialize_identical_headers(
     )
 
     assert started == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["start", "header"])
+async def test_cancelled_prep_closes_repl(
+    monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    manager = Manager(max_repls=1)
+    repl = await manager.get_repl(header="import Mathlib")
+    entered = asyncio.Event()
+
+    async def pending(*_args: object) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(repl, "start", AsyncMock())
+    if stage == "start":
+        monkeypatch.setattr(repl, "start", pending)
+    else:
+        monkeypatch.setattr(manager, "_prep_header", pending)
+    stopped = AsyncMock()
+    monkeypatch.setattr("server.manager.close_verbose", stopped)
+
+    task = asyncio.create_task(manager.prep(repl, "test", 30, False))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        stopped.assert_awaited_once_with(repl)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_start_closes_repl(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = Manager(max_repls=1)
+    repl = await manager.get_repl(header="import Mathlib")
+    error = OSError("could not start")
+    monkeypatch.setattr(repl, "start", AsyncMock(side_effect=error))
+    stopped = AsyncMock()
+    monkeypatch.setattr("server.manager.close_verbose", stopped)
+
+    with pytest.raises(ReplError, match="Failed to start REPL") as raised:
+        await manager.prep(repl, "test", 30, False)
+    assert raised.value.__cause__ is error
+    stopped.assert_awaited_once_with(repl)

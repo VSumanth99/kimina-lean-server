@@ -207,7 +207,7 @@ class Repl:
             env=dict(os.environ),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=self.error_file,
             preexec_fn=_preexec,
         )
 
@@ -408,20 +408,24 @@ class Repl:
         raw = await self._read_response()
         elapsed = loop.time() - start
 
-        logger.debug("Raw response from REPL: %r", raw)
-        try:
-            resp: CommandResponse | ProofStepResponse | Error = json.loads(raw)
-        except json.JSONDecodeError:
-            logger.error("JSON decode error: %r", raw)
-            raise ReplError("JSON decode error")
-
+        # Lean can exit before emitting JSON. Read its diagnostic first so an
+        # empty response does not replace the real failure with a decode error.
         self.error_file.seek(0)
         err = self.error_file.read().strip()
         self.error_file.seek(0)
         self.error_file.truncate(0)
         if err:
-            logger.error("Stderr: %s", err)
+            logger.error("Stderr: {}", err)
             raise LeanError(err)
+        if not raw:
+            raise ReplError("Lean REPL closed stdout without a response")
+
+        logger.debug("Raw response from REPL: %r", raw)
+        try:
+            resp: CommandResponse | ProofStepResponse | Error = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.error("JSON decode error: {!r}", raw)
+            raise ReplError("JSON decode error")
 
         elapsed_time = round(elapsed, 6)
         diagnostics: Diagnostics = {

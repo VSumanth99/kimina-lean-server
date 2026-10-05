@@ -1,3 +1,5 @@
+import asyncio
+import sys
 from typing import AsyncGenerator
 
 import psutil
@@ -5,6 +7,7 @@ import pytest
 from kimina_client import Snippet
 
 from server.repl import Repl
+from server.errors import LeanError, ReplError
 
 
 @pytest.fixture
@@ -21,6 +24,24 @@ async def test_start(repl: Repl) -> None:
     await repl.start()
 
     assert repl.proc is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("diagnostic", ["out of memory", ""])
+async def test_exit_before_json_reports_lean_failure(repl: Repl, diagnostic: str) -> None:
+    """An EOF must preserve stderr instead of becoming a JSON decode error."""
+    repl.proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c",
+        "import sys; sys.stdin.readline(); sys.stderr.write(sys.argv[1]); sys.exit(1)",
+        diagnostic,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=repl.error_file,
+    )
+    error_type = LeanError if diagnostic else ReplError
+    expected = diagnostic or "closed stdout without a response"
+    with pytest.raises(error_type, match=expected):
+        await repl._send_input({"cmd": "example : True := by trivial"})
 
 
 @pytest.mark.asyncio

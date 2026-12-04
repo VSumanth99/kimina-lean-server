@@ -76,24 +76,27 @@ is configured.
 
 ## Start and stop
 
-Start the server with [`start_server_no_thp.sh`](../start_server_no_thp.sh). It puts
-Elan and this checkout's `.venv` on `PATH` and disables transparent huge pages
-(`prctl(PR_SET_THP_DISABLE)`) before it execs `python -m server`. REPLs and
-`ast-export` inherit the setting:
+Activate this checkout's environment so that subprocesses use its Python tools, and
+set `MIMALLOC_ALLOW_LARGE_OS_PAGES=0`. REPLs and `ast-export` inherit it from the
+server's environment. It cannot go in `.env`: the server reads that file into its
+settings, and the values are not passed on to child processes.
 
 ```bash
 cd ~/kimina-lean-server-v4.33
-setsid nohup ./start_server_no_thp.sh > server.log 2>&1 < /dev/null &
+source .venv/bin/activate
+MIMALLOC_ALLOW_LARGE_OS_PAGES=0 setsid nohup python -m server > server.log 2>&1 < /dev/null &
 ```
 
-Why: on a host whose memory is fragmented, each huge-page fault in Lean triggers
-direct compaction that fails before falling back to small pages. On the shared H200
-host, `import Mathlib` took 60–175 s, almost all kernel time, instead of about 4 s.
-Every `/api/ast_code` request starts a new `ast-export` process that imports
-Mathlib again, so AST requests took minutes. With huge pages disabled they take
-about 2 s. Filesystem type (ZFS vs. tmpfs) made little difference. To diagnose,
-check `THP_enabled` in `/proc/<server pid>/status` and watch `compact_stall` in
-`/proc/vmstat` while Lean runs.
+Why: Lean's bundled mimalloc allocator requests transparent huge pages
+(`madvise(MADV_HUGEPAGE)`) for its memory regions. On a host whose memory is
+fragmented, each such fault triggers direct compaction, which fails before falling
+back to small pages. On the shared H200 host, `import Mathlib` took 60–150+ s, almost
+all kernel time, instead of 3–4 s. Every `/api/ast_code` request starts a new
+`ast-export` process that imports Mathlib again, so AST requests took minutes. With
+the variable set they take about 2 s. Filesystem type (ZFS vs. tmpfs) made little
+difference. To diagnose, watch `compact_stall` in `/proc/vmstat` while Lean runs, and
+check that the server has the variable:
+`tr '\0' '\n' < /proc/<server pid>/environ | grep MIMALLOC`.
 
 The configured worker limit is four REPLs and two AST jobs. Each REPL has a
 16 GiB virtual-address-space limit: a Mathlib import measured approximately

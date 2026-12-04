@@ -10,14 +10,17 @@ server on port 8000. The checkout is `~/kimina-lean-server-v4.33`, branch
 | --- | --- |
 | Lean | `leanprover/lean4:v4.33.0` (`d8b18978322de05a8f3dba51ef03cf5461676c17`) |
 | Mathlib | `db584cd6d46c92f209a44c0f1c829460d327499d` (`v4.33.0`) |
-| Custom REPL base | `VSumanth99/repl`, `b360a8604b7736140aa3940e83d5f9dc4f88de98` |
+| Custom REPL | `VSumanth99/repl` branch `lean-v4.33`, `47f8f4da3e227e7e6809378a75962a8ffb444760` |
 | AST exporter base | `KellyJDavis/ast_export`, `4b7d6d7442effd104f300dd1eac6fbedd907dc67` |
 
-The dependency source changes are stored in
-[`repl-v4.33.patch`](../patches/repl-v4.33.patch) and
-[`ast_export-v4.33.patch`](../patches/ast_export-v4.33.patch). The nested checkouts
-also use local `lean-v4.33` branches (`c1a1a7a` for the REPL and `98729aa` for
-the exporter). Mathlib's committed manifest pins its
+The REPL's Lean 4.33 changes are committed on the fork's `lean-v4.33` branch.
+Use its tip (`47f8f4d` or later). Earlier revisions, including `b360a86` plus
+[`repl-v4.33.patch`](../patches/repl-v4.33.patch) (equivalent to `c1a1a7a`), do not
+emit per-tactic `executionId` or `goalStatesBefore`. The server's response models
+require these fields, so `/api/check` with `tactic_sequences: true` fails with
+`Snippet execution failed: ... validation errors for ReplResponse`. The exporter's
+changes are stored in [`ast_export-v4.33.patch`](../patches/ast_export-v4.33.patch);
+its nested checkout uses a local `lean-v4.33` branch (`98729aa`). Mathlib's committed manifest pins its
 transitive dependencies; the exporter shares those same checkouts and artifacts.
 
 The Linux Lean release archive was checked against its published SHA-256:
@@ -40,9 +43,8 @@ git -C mathlib4 checkout db584cd6d46c92f209a44c0f1c829460d327499d
 
 git init repl
 git -C repl remote add origin https://github.com/VSumanth99/repl.git
-git -C repl fetch --depth 1 origin b360a8604b7736140aa3940e83d5f9dc4f88de98
+git -C repl fetch --depth 1 origin 47f8f4da3e227e7e6809378a75962a8ffb444760
 git -C repl checkout -b lean-v4.33 FETCH_HEAD
-git -C repl apply ../patches/repl-v4.33.patch
 
 git init ast_export
 git -C ast_export remote add origin https://github.com/KellyJDavis/ast_export.git
@@ -56,23 +58,56 @@ git -C ast_export apply ../patches/ast_export-v4.33.patch
 cp .env.template .env
 ```
 
+If `prisma generate` fails inside `nodeenv` with
+`ValueError: invalid literal for int() with base 10: '0-alpha'`, nodeenv could not
+parse a Node pre-release in the release index. Install a pinned Node LTS where
+Prisma looks for it, then rerun `prisma generate` with the environment activated.
+Its generator calls `prisma-client-py` from `PATH`:
+
+```bash
+rm -rf ~/.cache/prisma-python/nodeenv
+.venv/bin/python -m nodeenv --node=22.12.0 ~/.cache/prisma-python/nodeenv
+source .venv/bin/activate
+python -m prisma generate --schema server/prisma/schema.prisma
+```
+
+The server does not start without the generated client, even when no database
+is configured.
+
 ## Start and stop
 
-Activate this checkout's environment so that subprocesses use its Python tools:
+Start the server with [`start_server_no_thp.sh`](../start_server_no_thp.sh). It puts
+Elan and this checkout's `.venv` on `PATH` and disables transparent huge pages
+(`prctl(PR_SET_THP_DISABLE)`) before it execs `python -m server`. REPLs and
+`ast-export` inherit the setting:
 
 ```bash
 cd ~/kimina-lean-server-v4.33
-source .venv/bin/activate
-.venv/bin/python -m server
+setsid nohup ./start_server_no_thp.sh > server.log 2>&1 < /dev/null &
 ```
+
+Why: on a host whose memory is fragmented, each huge-page fault in Lean triggers
+direct compaction that fails before falling back to small pages. On the shared H200
+host, `import Mathlib` took 60–175 s, almost all kernel time, instead of about 4 s.
+Every `/api/ast_code` request starts a new `ast-export` process that imports
+Mathlib again, so AST requests took minutes. With huge pages disabled they take
+about 2 s. Filesystem type (ZFS vs. tmpfs) made little difference. To diagnose,
+check `THP_enabled` in `/proc/<server pid>/status` and watch `compact_stall` in
+`/proc/vmstat` while Lean runs.
 
 The configured worker limit is four REPLs and two AST jobs. Each REPL has a
 16 GiB virtual-address-space limit: a Mathlib import measured approximately
 12.5 GiB virtual memory and 3.2 GiB resident memory, exceeding the old 8 GiB limit.
 
-The instance started during setup runs in the background. Its PID is in
-`server.pid` and logs are in `server.log`. Stop that instance with
-`kill "$(cat server.pid)"` from this checkout before starting another on 8033.
+The server runs in the background and logs to `server.log`. `$!` after
+`setsid ... &` is not reliably the server's PID. Record the actual process instead:
+
+```bash
+ps -eo pid,args | awk '$2=="python" && $3=="-m" && $4=="server"{print $1}' > server.pid
+```
+
+Stop it with `kill "$(cat server.pid)"` from this checkout before starting another
+on 8033. A second instance cannot bind the port while the first is running.
 For the informalization pipeline, set `kimina_url=http://127.0.0.1:8033`.
 
 ## Compatibility changes

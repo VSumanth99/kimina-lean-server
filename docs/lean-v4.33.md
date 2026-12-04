@@ -14,8 +14,8 @@ server on port 8000. The checkout is `~/kimina-lean-server-v4.33`, branch
 | AST exporter base | `KellyJDavis/ast_export`, `4b7d6d7442effd104f300dd1eac6fbedd907dc67` |
 
 The REPL's Lean 4.33 changes are committed on the fork's `lean-v4.33` branch.
-Use its tip (`47f8f4d` or later). Earlier revisions, including `b360a86` plus
-[`repl-v4.33.patch`](../patches/repl-v4.33.patch) (equivalent to `c1a1a7a`), do not
+Use its tip (`47f8f4d` or later). Earlier revisions, including `c1a1a7a` (the
+former `b360a86` plus `repl-v4.33.patch`, now removed), do not
 emit per-tactic `executionId` or `goalStatesBefore`. The server's response models
 require these fields, so `/api/check` with `tactic_sequences: true` fails with
 `Snippet execution failed: ... validation errors for ReplResponse`. The exporter's
